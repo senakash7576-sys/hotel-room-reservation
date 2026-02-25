@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Hotel Room Reservation</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; }
+    .topbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    input { padding: 10px; width: 160px; font-size: 14px; }
+    button { padding: 10px 14px; font-size: 14px; cursor: pointer; }
+    .wrap { display: flex; gap: 18px; margin-top: 18px; align-items: flex-start; }
+    .lift {
+      width: 80px; min-height: 520px; border: 2px solid #999; border-radius: 10px;
+      display:flex; align-items:center; justify-content:center; color:#555; font-weight:600;
+    }
+    .building { display: flex; flex-direction: column; gap: 10px; }
+    .floorRow { display: grid; grid-template-columns: 60px repeat(10, 44px); gap: 6px; align-items:center; }
+    .floorLabel { font-weight: 700; color:#333; text-align:right; padding-right:8px; }
+    .room {
+      width: 44px; height: 44px; border: 1px solid #aaa; border-radius: 8px;
+      display:flex; align-items:center; justify-content:center; font-size: 12px;
+      user-select: none;
+    }
+    .free { background: #fff; }
+    .occupied { background: #ffdddd; border-color:#ff8a8a; }
+    .booked { background: #ddffdd; border-color:#66cc66; }
+    .disabled { opacity: 0.55; }
+    .legend { display:flex; gap: 14px; align-items:center; margin-top: 12px; flex-wrap: wrap; }
+    .chip { display:flex; gap: 6px; align-items:center; font-size: 13px; color:#333; }
+    .swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #999; }
+    .log { margin-top: 16px; padding: 12px; border: 1px solid #ddd; border-radius: 10px; background: #fafafa; }
+    .log b { display:inline-block; min-width: 120px; }
+    .note { color:#666; font-size: 13px; margin-top: 6px; }
+    .small { font-size: 12px; color:#666; margin-top: 8px; }
+    .row10 { grid-template-columns: 60px repeat(7, 44px) repeat(3, 44px); } /* pad to align visually */
+    .pad { visibility:hidden; }
+  </style>
+</head>
+<body>
+  <h2>Hotel Room Reservation System</h2>
+
+  <div class="topbar">
+    <input id="numRooms" type="number" min="1" max="5" placeholder="No of Rooms (1-5)" />
+    <button id="bookBtn">Book</button>
+    <button id="resetBtn">Reset</button>
+    <button id="randomBtn">Random</button>
+  </div>
+
+  <div class="legend">
+    <div class="chip"><span class="swatch free"></span>Free</div>
+    <div class="chip"><span class="swatch occupied"></span>Occupied</div>
+    <div class="chip"><span class="swatch booked"></span>Just Booked</div>
+  </div>
+
+  <div class="wrap">
+    <div class="lift">Lift/Stairs</div>
+    <div id="building" class="building"></div>
+  </div>
+
+  <div class="log" id="log">
+    <div><b>Last booking:</b> <span id="lastBooking">-</span></div>
+    <div><b>Travel time:</b> <span id="lastTime">-</span></div>
+    <div class="note">
+      Travel time rule: horizontal = 1 min/room, vertical = 2 min/floor (via lift/stairs).
+    </div>
+    <div class="small">
+      Tie-break: lower travel time → fewer floors spanned → lower floor → more left rooms.
+    </div>
+  </div>
+
+<script>
+/** =========================
+ *  DATA MODEL
+ *  ========================= */
+const FLOORS = 10;
+const ROOMS_PER_FLOOR = 10; // floors 1-9
+const TOP_FLOOR_ROOMS = 7;  // floor 10: 1001-1007
+
+// occupancy: true = occupied, false = free
+const occupancy = new Map(); // key: roomNumber -> boolean
+let lastBookedSet = new Set(); // highlight last booking
+
+function initRooms() {
+  occupancy.clear();
+  lastBookedSet.clear();
+
+  for (let f = 1; f <= 9; f++) {
+    for (let i = 1; i <= 10; i++) {
+      const room = f * 100 + i; // 101..110, 201..210, ...
+      occupancy.set(room, false);
+    }
+  }
+  for (let i = 1; i <= TOP_FLOOR_ROOMS; i++) {
+    const room = 1000 + i; // 1001..1007
+    occupancy.set(room, false);
+  }
+}
+
+/** =========================
+ *  HELPERS
+ *  ========================= */
+function getFloor(room) {
+  return room >= 1000 ? 10 : Math.floor(room / 100);
+}
+
+function posOnFloor(room) {
+  // room position from left to right: 1..10 for floors 1-9, 1..7 for floor 10
+  if (room >= 1000) return room - 1000; // 1001->1
+  return room % 100; // 101->1, 110->10
+}
+
+function travelTime(roomA, roomB) {
+  const fA = getFloor(roomA), fB = getFloor(roomB);
+  const vertical = Math.abs(fA - fB) * 2;
+
+  // horizontal is along room positions (distance from left)
+  const hA = posOnFloor(roomA), hB = posOnFloor(roomB);
+  const horizontal = Math.abs(hA - hB);
+
+  // total between two rooms assuming you use lift/stairs on left:
+  // when changing floors, you still can have horizontal components on both floors,
+  // but assessment example treats horizontal between first/last + vertical; we use:
+  // horizontal between endpoints + vertical between floors.
+  // This matches the spirit and example.
+  return vertical + horizontal;
+}
+
+function listFreeRoomsOnFloor(floor) {
+  const res = [];
+  for (const [room, occ] of occupancy.entries()) {
+    if (!occ && getFloor(room) === floor) res.push(room);
+  }
+  res.sort((a,b) => posOnFloor(a) - posOnFloor(b));
+  return res;
+}
+
+function listAllFreeRooms() {
+  const res = [];
+  for (const [room, occ] of occupancy.entries()) if (!occ) res.push(room);
+  res.sort((a,b) => {
+    const fa = getFloor(a), fb = getFloor(b);
+    if (fa !== fb) return fa - fb;
+    return posOnFloor(a) - posOnFloor(b);
+  });
+  return res;
+}
+
+/** =========================
+ *  SELECTION ALGORITHM
+ *  ========================= */
+
+// Best group on same floor: pick n rooms with smallest span (rightmost-leftmost).
+function bestSameFloorGroup(roomsSortedByPos, n) {
+  if (roomsSortedByPos.length < n) return null;
+  let best = null;
+  let bestSpan = Infinity;
+  let bestLeftPos = Infinity;
+
+  for (let i = 0; i <= roomsSortedByPos.length - n; i++) {
+    const group = roomsSortedByPos.slice(i, i + n);
+    const span = posOnFloor(group[group.length - 1]) - posOnFloor(group[0]);
+    const leftPos = posOnFloor(group[0]);
+
+    // Tie-break: smaller span, then more left
+    if (span < bestSpan || (span === bestSpan && leftPos < bestLeftPos)) {
+      bestSpan = span;
+      bestLeftPos = leftPos;
+      best = group;
+    }
+  }
+  return best;
+}
+
+// Multi-floor: we need n rooms across floors that minimizes travel time between first and last room.
+// We'll evaluate contiguous windows over sorted free rooms (by floor then position).
+// Why window? It’s a strong practical heuristic + fast, and aligns with "minimize first-last".
+function bestMultiFloorGroup(allFreeSorted, n) {
+  if (allFreeSorted.length < n) return null;
+
+  let best = null;
+  let bestCost = Infinity;
+  let bestFloorsSpan = Infinity;
+  let bestStartFloor = Infinity;
+  let bestStartPos = Infinity;
+
+  for (let i = 0; i <= allFreeSorted.length - n; i++) {
+    const group = allFreeSorted.slice(i, i + n);
+
+    const first = group[0];
+    const last = group[group.length - 1];
+    const cost = travelTime(first, last);
+
+    const floors = group.map(getFloor);
+    const floorsSpan = Math.max(...floors) - Math.min(...floors);
+    const startFloor = getFloor(first);
+    const startPos = posOnFloor(first);
+
+    // Tie-break rules:
+    // lower cost -> fewer floors -> lower start floor -> more left start
+    if (
+      cost < bestCost ||
+      (cost === bestCost && floorsSpan < bestFloorsSpan) ||
+      (cost === bestCost && floorsSpan === bestFloorsSpan && startFloor < bestStartFloor) ||
+      (cost === bestCost && floorsSpan === bestFloorsSpan && startFloor === bestStartFloor && startPos < bestStartPos)
+    ) {
+      bestCost = cost;
+      bestFloorsSpan = floorsSpan;
+      bestStartFloor = startFloor;
+      bestStartPos = startPos;
+      best = group;
+    }
+  }
+  return best;
+}
+
+function book(n) {
+  if (!Number.isInteger(n) || n < 1 || n > 5) {
+    alert("Please enter rooms between 1 and 5.");
+    return;
+  }
+
+  lastBookedSet.clear();
+
+  // 1) Same floor priority
+  let bestGroup = null;
+  let bestGroupCost = Infinity;
+
+  for (let f = 1; f <= 10; f++) {
+    const freeOnFloor = listFreeRoomsOnFloor(f);
+    const candidate = bestSameFloorGroup(freeOnFloor, n);
+    if (!candidate) continue;
+
+    const cost = travelTime(candidate[0], candidate[candidate.length - 1]);
+
+    // tie-break: lower cost, then lower floor, then more left start
+    if (!bestGroup ||
+        cost < bestGroupCost ||
+        (cost === bestGroupCost && f < getFloor(bestGroup[0])) ||
+        (cost === bestGroupCost && f === getFloor(bestGroup[0]) && posOnFloor(candidate[0]) < posOnFloor(bestGroup[0]))
+    ) {
+      bestGroup = candidate;
+      bestGroupCost = cost;
+    }
+  }
+
+  // 2) If not possible on same floor, multi-floor best window
+  if (!bestGroup) {
+    const allFree = listAllFreeRooms();
+    bestGroup = bestMultiFloorGroup(allFree, n);
+    if (!bestGroup) {
+      alert("Not enough rooms available to book.");
+      return;
+    }
+    bestGroupCost = travelTime(bestGroup[0], bestGroup[bestGroup.length - 1]);
+  }
+
+  // Mark occupied
+  for (const r of bestGroup) {
+    occupancy.set(r, true);
+    lastBookedSet.add(r);
+  }
+
+  // Update log
+  document.getElementById("lastBooking").textContent = bestGroup.join(", ");
+  document.getElementById("lastTime").textContent = bestGroupCost + " minutes";
+
+  render();
+}
+
+/** =========================
+ *  UI RENDER
+ *  ========================= */
+function render() {
+  const container = document.getElementById("building");
+  container.innerHTML = "";
+
+  // render floors from 10 down to 1 (top at top)
+  for (let f = 10; f >= 1; f--) {
+    const row = document.createElement("div");
+    row.className = "floorRow " + (f === 10 ? "row10" : "");
+
+    const label = document.createElement("div");
+    label.className = "floorLabel";
+    label.textContent = "Floor " + f;
+    row.appendChild(label);
+
+    const roomsCount = (f === 10) ? TOP_FLOOR_ROOMS : ROOMS_PER_FLOOR;
+
+    for (let i = 1; i <= roomsCount; i++) {
+      const roomNum = (f === 10) ? (1000 + i) : (f * 100 + i);
+      const occ = occupancy.get(roomNum);
+
+      const cell = document.createElement("div");
+      cell.className = "room " + (occ ? "occupied" : "free");
+
+      if (lastBookedSet.has(roomNum)) {
+        cell.classList.remove("occupied");
+        cell.classList.add("booked");
+      }
+
+      cell.textContent = roomNum;
+      row.appendChild(cell);
+    }
+
+    // pad floor 10 to align with 10 columns visually
+    if (f === 10) {
+      for (let k = 0; k < 3; k++) {
+        const pad = document.createElement("div");
+        pad.className = "room pad";
+        pad.textContent = "----";
+        row.appendChild(pad);
+      }
+    }
+
+    container.appendChild(row);
+  }
+}
+
+/** =========================
+ *  RANDOM + RESET
+ *  ========================= */
+function randomizeOccupancy() {
+  lastBookedSet.clear();
+  for (const room of occupancy.keys()) {
+    // ~35% occupied for nicer demo
+    occupancy.set(room, Math.random() < 0.35);
+  }
+  document.getElementById("lastBooking").textContent = "-";
+  document.getElementById("lastTime").textContent = "-";
+  render();
+}
+
+function resetAll() {
+  initRooms();
+  document.getElementById("lastBooking").textContent = "-";
+  document.getElementById("lastTime").textContent = "-";
+  render();
+}
+
+/** =========================
+ *  EVENT HOOKS
+ *  ========================= */
+document.getElementById("bookBtn").addEventListener("click", () => {
+  const n = parseInt(document.getElementById("numRooms").value, 10);
+  book(n);
+});
+document.getElementById("randomBtn").addEventListener("click", randomizeOccupancy);
+document.getElementById("resetBtn").addEventListener("click", resetAll);
+
+// init
+initRooms();
+render();
+</script>
+</body>
+</html>
